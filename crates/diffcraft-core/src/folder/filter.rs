@@ -113,10 +113,7 @@ impl CompiledFilter {
         {
             return false;
         }
-        if self.min_size.is_some_and(|m| size < m) || self.max_size.is_some_and(|m| size > m) {
-            return false;
-        }
-        true
+        self.min_size.is_none_or(|m| size >= m) && self.max_size.is_none_or(|m| size <= m)
     }
 }
 
@@ -159,6 +156,22 @@ mod tests {
         assert!(!c.accepts_file(OsStr::new("a.txt"), Path::new("a.txt"), 1));
         assert!(!c.accepts_dir(OsStr::new("target"), Path::new("target")));
         assert!(c.accepts_dir(OsStr::new("src"), Path::new("src")));
+    }
+
+    #[test]
+    fn size_limits_are_inclusive() {
+        let accepts = |min, max, size| {
+            let f = Filter { min_size: min, max_size: max, ..Filter::default() };
+            CompiledFilter::new(&f).unwrap().accepts_file(OsStr::new("a"), Path::new("a"), size)
+        };
+        assert!(accepts(None, None, 0));
+        assert!(accepts(None, None, u64::MAX));
+        assert!(!accepts(Some(10), None, 9));
+        assert!(accepts(Some(10), None, 10));
+        assert!(accepts(None, Some(10), 10));
+        assert!(!accepts(None, Some(10), 11));
+        assert!(accepts(Some(5), Some(10), 7));
+        assert!(!accepts(Some(5), Some(10), 4));
     }
 
     #[test]
