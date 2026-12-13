@@ -3,3 +3,5 @@
 *.png binary
 *.ico binary
 *.bin binary
+*.iss text eol=crlf
+*.icns binary

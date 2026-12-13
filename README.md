@@ -242,9 +242,9 @@ cargo build --release
 
 | OS | Notes |
 |---|---|
-| **Windows 10/11** | Builds as-is with the MSVC toolchain. `packaging\windows\build.ps1` makes a portable `.zip`. |
+| **Windows 10/11** | Builds as-is with the MSVC toolchain. `packaging\windows\build.ps1` makes a portable `.zip` and, if [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed (`winget install JRSoftware.InnoSetup`), a `-setup.exe` installer. |
 | **Linux (X11 and Wayland)** | Install the windowing libraries first (`sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev`). `packaging/linux/build.sh` builds a `.tar.gz`, and also a `.deb` and an AppImage if `cargo-deb` and `appimagetool` are installed. |
-| **macOS 11+** | `packaging/macos/build.sh` builds a universal (Apple Silicon and Intel) `DiffCraft.app` inside a `.dmg`. |
+| **macOS 11+** | `packaging/macos/build.sh` builds a universal (Apple Silicon and Intel) `DiffCraft.app` inside a drag-to-install `.dmg`. |
 
 On a machine or VM without a working GPU driver, start DiffCraft with `DIFFCRAFT_RENDERER=glow` to use the OpenGL renderer.
 
@@ -260,11 +260,38 @@ Settings and sessions are stored as JSON:
 
 ## Downloads
 
-Pre-built packages are attached to each [release](https://github.com/theoddprince/diffcraft/releases). Pushing a tag such as `v0.1.0` runs the release workflow, which builds:
+Get the latest version from the [Releases page](https://github.com/theoddprince/diffcraft/releases/latest).
 
-- a Windows portable `.zip`;
-- a macOS universal `.dmg`;
-- Linux `.tar.gz`, `.deb` and AppImage packages.
+### Windows 10/11
+
+**Install:** download `DiffCraft-<version>-windows-x64-setup.exe` and run it. Admin rights are not needed: it installs for your account by default, or for all users if you choose that on the first page. It adds DiffCraft to the Start menu and puts a shortcut on the desktop. You can untick the shortcut. You can also tick *Add diffcraft-cli to PATH* to use DiffCraft from a terminal or as a git difftool. To upgrade, run the newer installer over the old one.
+
+**Uninstall:** *Settings → Apps → Installed apps → DiffCraft → Uninstall*, or *Uninstall* in the Start menu. This removes the program, both shortcuts and the PATH entry, then asks whether to delete your settings too.
+
+The installer is not code-signed yet, so Windows SmartScreen may say *Windows protected your PC*. Click **More info → Run anyway**. If you would rather not install anything, use the portable `diffcraft-<version>-windows-x64.zip`.
+
+### macOS 11+ (Apple Silicon and Intel)
+
+**Install:** open `DiffCraft-<version>-macos-universal.dmg` and drag **DiffCraft** onto the **Applications** folder. Start it from Launchpad or Spotlight. To keep it in the Dock, right-click its Dock icon and choose *Options → Keep in Dock*. If you also want a desktop icon, hold ⌥⌘ and drag DiffCraft from Applications to the desktop to make an alias.
+
+**First launch:** release builds are not yet notarized by Apple, so macOS blocks the first launch. Open DiffCraft once, then go to *System Settings → Privacy & Security* and click **Open Anyway**. Alternatively, run `xattr -dr com.apple.quarantine /Applications/DiffCraft.app` in Terminal.
+
+**Command line (optional):** `sudo ln -s /Applications/DiffCraft.app/Contents/MacOS/diffcraft-cli /usr/local/bin/diffcraft-cli`
+
+**Uninstall:** double-click *Uninstall DiffCraft.command* in the disk image. It removes the app and the command-line link, then asks whether to delete your settings. Or drag DiffCraft from Applications to the Trash.
+
+### Linux
+
+`.deb` (`sudo apt install ./diffcraft_*.deb`, removed with `sudo apt remove diffcraft`), AppImage, or a portable `.tar.gz`.
+
+Each release also lists `SHA256SUMS.txt` for checking the downloads.
+
+### Making a release (maintainers)
+
+1. Set `version` in the root `Cargo.toml` and commit.
+2. `git tag v<version> && git push origin v<version>`.
+
+The [release workflow](.github/workflows/release.yml) builds the Windows installer and zip, the macOS `.dmg` and the Linux packages, then publishes a GitHub release with notes generated from the commits. A tag with a hyphen, such as `v0.2.0-beta.1`, becomes a pre-release. *Actions → Release → Run workflow* builds the packages without publishing them. To sign and notarize the macOS build, add the secrets listed at the top of the workflow.
 
 ## Under the hood
 

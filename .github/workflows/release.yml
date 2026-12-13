@@ -1,6 +1,14 @@
 name: Release
 
-# Push a tag like v0.1.0 to build packages for every platform and attach them to a draft release.
+# Push a tag like v0.1.0 (matching the version in Cargo.toml) to build installers for every
+# platform and publish them as a GitHub release. Tags with a hyphen (v0.2.0-beta.1) become
+# pre-releases. "Run workflow" by hand builds the packages as workflow artifacts without
+# publishing anything.
+#
+# Optional repository secrets for a signed and notarized macOS build:
+#   MACOS_CERTIFICATE_P12 (base64 of a "Developer ID Application" .p12), MACOS_CERTIFICATE_PASSWORD,
+#   MACOS_SIGN_IDENTITY, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD (app-specific password).
+# Without them the app is ad-hoc signed (see the README for the first-launch steps).
 on:
   push:
     tags: ['v*']
@@ -9,31 +17,87 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches Cargo.toml
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version} (expected v${version})"
+            exit 1
+          fi
+
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: ./packaging/windows/build.ps1
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - run: ./packaging/windows/build.ps1 -RequireInstaller
         shell: pwsh
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: dist/*.zip }
+        with:
+          name: windows
+          path: |
+            dist/*-setup.exe
+            dist/*.zip
+          if-no-files-found: error
 
   macos:
     runs-on: macos-latest
+    env:
+      HAS_MACOS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: ./packaging/macos/build.sh
+      - uses: Swatinem/rust-cache@v2
+      - name: Import signing certificate
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        if: env.HAS_MACOS_CERT == 'true'
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+      - run: bash ./packaging/macos/build.sh
+        env:
+          MACOS_SIGN_IDENTITY: ${{ env.HAS_MACOS_CERT == 'true' && secrets.MACOS_SIGN_IDENTITY || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
       - uses: actions/upload-artifact@v4
-        with: { name: macos, path: dist/*.dmg }
+        with:
+          name: macos
+          path: dist/*.dmg
+          if-no-files-found: error
 
   linux:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -41,7 +105,7 @@ jobs:
           cargo install cargo-deb --locked
           curl -fsSL -o /usr/local/bin/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           sudo chmod +x /usr/local/bin/appimagetool
-      - run: ./packaging/linux/build.sh
+      - run: bash ./packaging/linux/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -49,15 +113,33 @@ jobs:
             dist/*.tar.gz
             dist/*.deb
             dist/*.AppImage
+          if-no-files-found: error
 
   publish:
-    needs: [windows, macos, linux]
+    needs: [check-version, windows, macos, linux]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
       - uses: actions/download-artifact@v4
         with: { path: artifacts, merge-multiple: true }
+      - name: Checksums
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          name: DiffCraft ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            ## Downloads
+
+            | Platform | File |
+            |---|---|
+            | **Windows 10/11** (installer) | `DiffCraft-*-windows-x64-setup.exe`: installs with a Start menu entry, a desktop shortcut and an uninstaller |
+            | Windows (portable) | `diffcraft-*-windows-x64.zip`: unzip and run `diffcraft.exe` |
+            | **macOS 11+** (Apple Silicon and Intel) | `DiffCraft-*-macos-universal.dmg`: open it and drag DiffCraft to Applications |
+            | Linux | `.deb`, `.AppImage` or `.tar.gz` |
+
+            Check downloads against `SHA256SUMS.txt`. First-launch notes for unsigned builds are in the [README](https://github.com/${{ github.repository }}#downloads).
           files: artifacts/*
